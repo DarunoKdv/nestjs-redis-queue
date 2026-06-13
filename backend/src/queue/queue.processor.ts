@@ -45,9 +45,9 @@ abstract class BaseProcessor extends WorkerHost {
   }
 
   @OnWorkerEvent('completed')
-  async onCompleted(job: Job) {
+  onCompleted(job: Job) {
     try {
-      const formatted = await this.formatJobForEmit(job);
+      const formatted = this.formatJobForEmit(job, 'completed');
       this.queueGateway.emitJobCompleted(formatted);
     } catch (err) {
       this.logger.error(`Error emitting completed event: ${err}`);
@@ -55,25 +55,26 @@ abstract class BaseProcessor extends WorkerHost {
   }
 
   @OnWorkerEvent('failed')
-  async onFailed(job: Job, error: Error) {
+  onFailed(job: Job, error: Error) {
     this.logger.error(
       `Job ${job.id} in queue "${this.queueName}" failed: ${error.message}`,
     );
     try {
-      const formatted = await this.formatJobForEmit(job);
+      const formatted = this.formatJobForEmit(job, 'failed');
       this.queueGateway.emitJobFailed(formatted);
     } catch (err) {
       this.logger.error(`Error emitting failed event: ${err}`);
     }
   }
 
-  private async formatJobForEmit(job: Job) {
-    const state = await job.getState();
+  // The worker event already tells us the terminal state, so pass it through
+  // rather than paying for an extra getState() Redis round trip per event.
+  private formatJobForEmit(job: Job, status: string) {
     return {
       id: job.id!,
       name: job.name,
       data: job.data,
-      status: state as any,
+      status: status as any,
       progress: typeof job.progress === 'number' ? job.progress : 0,
       attempts: job.attemptsMade,
       maxAttempts: job.opts.attempts || 3,

@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { Fragment, useState } from 'react';
 import { Trash2, RotateCcw, ChevronDown, ChevronRight } from 'lucide-react';
 import { Job, JobStatus } from '@/lib/types';
 import { removeJob, retryJob } from '@/lib/api';
@@ -106,9 +106,8 @@ export default function JobTable({ jobs, queueName, onRefresh }: JobTableProps) 
         </thead>
         <tbody className="divide-y divide-slate-700/50">
           {jobs.map((job) => (
-            <>
+            <Fragment key={job.id}>
               <tr
-                key={job.id}
                 className="hover:bg-slate-750 transition-colors cursor-pointer hover:bg-slate-700/30"
                 onClick={() =>
                   setExpandedJob(expandedJob === job.id ? null : job.id)
@@ -192,7 +191,7 @@ export default function JobTable({ jobs, queueName, onRefresh }: JobTableProps) 
                 </td>
               </tr>
               {expandedJob === job.id && (
-                <tr key={`${job.id}-detail`} className="bg-slate-800/50">
+                <tr className="bg-slate-800/50">
                   <td colSpan={queueName ? 8 : 9} className="px-8 py-4">
                     <div className="grid grid-cols-2 gap-4 text-sm">
                       <div>
@@ -236,7 +235,7 @@ export default function JobTable({ jobs, queueName, onRefresh }: JobTableProps) 
                   </td>
                 </tr>
               )}
-            </>
+            </Fragment>
           ))}
         </tbody>
       </table>

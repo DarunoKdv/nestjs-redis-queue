@@ -62,7 +62,10 @@ export class QueueService {
       `Job ${job.id} added to queue "${queueName}" with name "${dto.name}"`,
     );
 
-    return this.formatJob(job, queueName);
+    // A freshly added job is either delayed or waiting; infer the state
+    // instead of paying for an extra Redis round trip via getState().
+    const status: JobStatus = jobOptions.delay > 0 ? 'delayed' : 'waiting';
+    return this.formatJob(job, queueName, status);
   }
 
   async getJobs(
@@ -76,13 +79,20 @@ export class QueueService {
       ? [status]
       : ['waiting', 'active', 'completed', 'failed', 'delayed'];
 
-    const jobs = await queue.getJobs(statuses, 0, limit - 1);
-
-    const formatted = await Promise.all(
-      jobs.map((job) => this.formatJob(job, queueName)),
+    // Fetch each status set separately (in parallel) so the job state is known
+    // up front. This avoids an extra getState() Redis round trip per job — the
+    // dominant cost when listing dozens of jobs.
+    const groups = await Promise.all(
+      statuses.map(async (s) => {
+        const jobs = await queue.getJobs([s], 0, limit - 1);
+        return jobs.map((job) => this.formatJob(job, queueName, s));
+      }),
     );
 
-    return formatted.sort((a, b) => b.timestamp - a.timestamp);
+    return groups
+      .flat()
+      .sort((a, b) => b.timestamp - a.timestamp)
+      .slice(0, limit);
   }
 
   async getJob(queueName: string, jobId: string): Promise<JobResponse> {
@@ -95,7 +105,8 @@ export class QueueService {
       );
     }
 
-    return this.formatJob(job, queueName);
+    const state = (await job.getState()) as JobStatus;
+    return this.formatJob(job, queueName, state);
   }
 
   async removeJob(queueName: string, jobId: string): Promise<void> {
@@ -132,7 +143,8 @@ export class QueueService {
     await job.retry();
     this.logger.log(`Job ${jobId} retried in queue "${queueName}"`);
 
-    return this.formatJob(job, queueName);
+    // retry() re-queues the job, so it is back in the waiting state.
+    return this.formatJob(job, queueName, 'waiting');
   }
 
   async pauseQueue(queueName: string): Promise<void> {
@@ -149,23 +161,26 @@ export class QueueService {
 
   async getQueueStats(queueName: string): Promise<QueueStatsResponse> {
     const queue = this.getQueue(queueName);
-    const [waiting, active, completed, failed, delayed, isPaused] =
-      await Promise.all([
-        queue.getWaitingCount(),
-        queue.getActiveCount(),
-        queue.getCompletedCount(),
-        queue.getFailedCount(),
-        queue.getDelayedCount(),
-        queue.isPaused(),
-      ]);
+    // getJobCounts returns all five counts in a single Redis pipeline call,
+    // replacing five separate count round trips.
+    const [counts, isPaused] = await Promise.all([
+      queue.getJobCounts(
+        'waiting',
+        'active',
+        'completed',
+        'failed',
+        'delayed',
+      ),
+      queue.isPaused(),
+    ]);
 
     return {
       name: queueName,
-      waiting,
-      active,
-      completed,
-      failed,
-      delayed,
+      waiting: counts.waiting ?? 0,
+      active: counts.active ?? 0,
+      completed: counts.completed ?? 0,
+      failed: counts.failed ?? 0,
+      delayed: counts.delayed ?? 0,
       paused: isPaused,
     };
   }
@@ -183,14 +198,16 @@ export class QueueService {
     this.logger.log(`Queue "${queueName}" obliterated`);
   }
 
-  private async formatJob(job: Job, queueName: string): Promise<JobResponse> {
-    const state = await job.getState();
-
+  private formatJob(
+    job: Job,
+    queueName: string,
+    status: JobStatus,
+  ): JobResponse {
     return {
       id: job.id!,
       name: job.name,
       data: job.data,
-      status: state as JobStatus,
+      status,
       progress:
         typeof job.progress === 'number' ? job.progress : 0,
       attempts: job.attemptsMade,

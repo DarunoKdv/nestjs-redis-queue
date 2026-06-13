@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState, useCallback } from 'react';
+import { useEffect, useRef, useState, useCallback } from 'react';
 import { io, Socket } from 'socket.io-client';
 import {
   Activity,
@@ -26,6 +26,7 @@ export default function QueueStats() {
   const [overview, setOverview] = useState<DashboardOverview | null>(null);
   const [connected, setConnected] = useState(false);
   const [loading, setLoading] = useState(true);
+  const refreshTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const fetchOverview = useCallback(async () => {
     try {
@@ -37,6 +38,17 @@ export default function QueueStats() {
       setLoading(false);
     }
   }, []);
+
+  // Coalesce bursts of job events into a single refetch. Without this, a high
+  // job throughput would trigger one HTTP overview request per completed/failed
+  // event, hammering the backend.
+  const scheduleRefresh = useCallback(() => {
+    if (refreshTimer.current) return;
+    refreshTimer.current = setTimeout(() => {
+      refreshTimer.current = null;
+      fetchOverview();
+    }, 2000);
+  }, [fetchOverview]);
 
   useEffect(() => {
     fetchOverview();
@@ -52,21 +64,20 @@ export default function QueueStats() {
       setOverview((prev) => (prev ? { ...prev, queues: stats } : prev));
     });
 
-    socket.on('job:completed', () => {
-      fetchOverview();
-    });
-
-    socket.on('job:failed', () => {
-      fetchOverview();
-    });
+    socket.on('job:completed', scheduleRefresh);
+    socket.on('job:failed', scheduleRefresh);
 
     const interval = setInterval(fetchOverview, 10000);
 
     return () => {
       socket.disconnect();
       clearInterval(interval);
+      if (refreshTimer.current) {
+        clearTimeout(refreshTimer.current);
+        refreshTimer.current = null;
+      }
     };
-  }, [fetchOverview]);
+  }, [fetchOverview, scheduleRefresh]);
 
   const handleTogglePause = async (queue: QueueStatsType) => {
     try {
