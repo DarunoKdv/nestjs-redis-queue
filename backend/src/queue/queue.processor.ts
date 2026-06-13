@@ -1,14 +1,34 @@
 import { Processor, WorkerHost, OnWorkerEvent } from '@nestjs/bullmq';
-import { Logger } from '@nestjs/common';
+import { Logger, OnModuleInit } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 import { Job } from 'bullmq';
 import { QueueGateway } from './queue.gateway';
 import { QueueService } from './queue.service';
 
-abstract class BaseProcessor extends WorkerHost {
+const DEFAULT_CONCURRENCY = 5;
+
+abstract class BaseProcessor extends WorkerHost implements OnModuleInit {
   protected abstract readonly logger: Logger;
   protected abstract readonly queueGateway: QueueGateway;
   protected abstract readonly queueService: QueueService;
+  protected abstract readonly configService: ConfigService;
   protected abstract readonly queueName: string;
+
+  onModuleInit() {
+    // Default BullMQ worker concurrency is 1, which serializes processing and
+    // caps a single queue at ~1/(avg job duration) jobs per second. Lift it so
+    // the workers can actually sustain high throughput; tune via env.
+    const concurrency = this.configService.get<number>(
+      'WORKER_CONCURRENCY',
+      DEFAULT_CONCURRENCY,
+    );
+    if (this.worker) {
+      this.worker.concurrency = concurrency;
+      this.logger.log(
+        `Worker for queue "${this.queueName}" concurrency set to ${concurrency}`,
+      );
+    }
+  }
 
   async process(job: Job): Promise<any> {
     this.logger.log(
@@ -102,6 +122,7 @@ export class EmailProcessor extends BaseProcessor {
   constructor(
     protected readonly queueGateway: QueueGateway,
     protected readonly queueService: QueueService,
+    protected readonly configService: ConfigService,
   ) {
     super();
   }
@@ -115,6 +136,7 @@ export class ReportProcessor extends BaseProcessor {
   constructor(
     protected readonly queueGateway: QueueGateway,
     protected readonly queueService: QueueService,
+    protected readonly configService: ConfigService,
   ) {
     super();
   }
@@ -128,6 +150,7 @@ export class NotificationProcessor extends BaseProcessor {
   constructor(
     protected readonly queueGateway: QueueGateway,
     protected readonly queueService: QueueService,
+    protected readonly configService: ConfigService,
   ) {
     super();
   }
